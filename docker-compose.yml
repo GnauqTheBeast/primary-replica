@@ -1,0 +1,69 @@
+version: "3.9"
+
+services:
+  primary:
+    image: postgres:15
+    container_name: pg-primary
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: demo
+    volumes:
+      - ./primary/postgresql.conf:/etc/postgresql/postgresql.conf
+      - ./primary/pg_hba.conf:/etc/postgresql/pg_hba.conf
+      - primary-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf -c hba_file=/etc/postgresql/pg_hba.conf
+    ports:
+      - "5432:5432"
+    networks:
+      - pg-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  replica:
+    image: postgres:15
+    container_name: pg-replica
+    user: postgres
+    environment:
+      POSTGRES_PASSWORD: postgres
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - ./replica/postgresql.conf:/etc/postgresql/postgresql.conf
+      - ./replica/setup-replica.sh:/docker-entrypoint-initdb.d/setup-replica.sh:ro
+      - replica-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    depends_on:
+      primary:
+        condition: service_healthy
+    command:
+      - bash
+      - -c
+      - |
+        chmod +x /docker-entrypoint-initdb.d/setup-replica.sh
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          echo "Initializing replica from primary..."
+          until pg_isready -h primary -p 5432 -U postgres; do
+            echo "Waiting for primary..."
+            sleep 2
+          done
+          echo "Primary is ready, starting base backup..."
+          PGPASSWORD=postgres pg_basebackup -h primary -D $$PGDATA -U postgres -Fp -Xs -P -R
+          echo "Base backup completed."
+        fi
+        exec postgres -c config_file=/etc/postgresql/postgresql.conf
+    ports:
+      - "5433:5432"
+    networks:
+      - pg-network
+
+volumes:
+  primary-data:
+  replica-data:
+
+networks:
+  pg-network:
+    driver: bridge
